@@ -47,6 +47,14 @@ wellfound:
   base_url: https://wellfound.com
   # Wellfound groups jobs by role slug: "Senior Android Engineer" -> /role/r/android-engineer
   search_url: "https://wellfound.com/role/r/{q_slug}"
+  # Wellfound only has fixed role pages, so map each JOB_TITLE to a real role slug.
+  # Titles not listed fall back to the title minus seniority words ("Android Tech Lead" -> "android-tech",
+  # which is not a real role). Check a slug by opening https://wellfound.com/role/r/<slug> in a browser.
+  query_map:
+    "Senior Android Engineer": android-developer
+    "Android Tech Lead": android-developer
+    "Senior Kotlin Developer": android-developer
+    "Lead Mobile Engineer": mobile-developer
   remote_params: ""            # role pages mix remote/on-site; remote filtering happens in the pipeline
   link_pattern: '/jobs/\d+-[^?#"]+'
   scroll_times: 8

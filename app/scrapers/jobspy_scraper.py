@@ -88,6 +88,11 @@ class JobSpyScraper(Scraper):
         errors = (df.attrs or {}).get("errors", {}) if hasattr(df, "attrs") else {}
         if errors and df.empty:
             msg = "; ".join(f"{k}: {v}" for k, v in errors.items())
+            if "no job data returned" in msg.lower():
+                # Google returned a page without job cards (no results, or a consent/captcha page).
+                # Treat as an empty result, not a failure, so it does not flood the log every run.
+                log.info("[%s] no results for '%s'", self.site, term)
+                return []
             if any(h in msg.lower() for h in BLOCK_HINTS):
                 raise BlockedError(msg)
             raise RuntimeError(msg)

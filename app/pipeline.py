@@ -122,6 +122,8 @@ class Pipeline:
             s.commit()
 
         result = {"new": 0, "seen": 0, "errors": 0}
+        if isinstance(scraper, BoardScraper):
+            scraper.reset_run()
         known = known_urls(name)
         queries = [(t, l) for t in self.s.job_titles for l in self.s.locations]
         random.shuffle(queries)  # avoid an identical request pattern every run

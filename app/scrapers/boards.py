@@ -99,6 +99,7 @@ class BoardScraper(Scraper):
         self.s = settings
         self._login_checked = False
         self._link_re = re.compile(cfg.link_pattern)
+        self._fetched: set[str] = set()
 
     # ------------------------------------------------------------ login
     async def _ensure_login(self, page):
@@ -141,11 +142,13 @@ class BoardScraper(Scraper):
     # ------------------------------------------------------------ search
     def _search_urls(self, term: str, location: str) -> list[str]:
         remote = location.strip().lower() in REMOTE_WORDS
-        q = _slug(term) if self.cfg.slugify_query else quote_plus(term)
+        mapped = (self.cfg.extra.get("query_map") or {}).get(term)
+        q_slug = mapped or _slug(term)
+        q = mapped or (_slug(term) if self.cfg.slugify_query else quote_plus(term))
         l = "" if (remote or self.cfg.ignore_location) else quote_plus(location)
         urls = []
         for page_no in range(1, max(1, self.cfg.max_pages) + 1):
-            u = self.cfg.search_url.format(q=q, l=l, page=page_no, q_slug=_slug(term))
+            u = self.cfg.search_url.format(q=q, l=l, page=page_no, q_slug=q_slug)
             if self.s.remote_only and self.cfg.remote_params:
                 u += self.cfg.remote_params
             urls.append(u)
@@ -161,6 +164,9 @@ class BoardScraper(Scraper):
                 links.append(urljoin(self.cfg.base_url, h.split("#")[0]))
         return list(dict.fromkeys(links))
 
+    def reset_run(self):
+        self._fetched.clear()
+
     async def search(self, term: str, location: str, known: set[str]) -> list[JobPosting]:
         ctx = await self.pool.context(self.name)
         page = await ctx.new_page()
@@ -168,6 +174,9 @@ class BoardScraper(Scraper):
             await self._ensure_login(page)
             links: list[str] = []
             for url in self._search_urls(term, location):
+                if url in self._fetched:
+                    continue  # another title already mapped to this page during this run
+                self._fetched.add(url)
                 log.info("[%s] %s", self.name, url)
                 await page.goto(url, wait_until="domcontentloaded", timeout=60000)
                 await wait_out_challenge(page, self.s, self.name)
