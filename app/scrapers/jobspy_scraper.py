@@ -55,7 +55,7 @@ class JobSpyScraper(Scraper):
             description_format="markdown",
             verbose=0,
         )
-        if s.proxies:
+        if s.uses_proxy(self.site):
             kw["proxies"] = random.sample(s.proxies, k=min(len(s.proxies), 5))
         if not remote_loc:
             kw["location"] = location

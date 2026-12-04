@@ -49,6 +49,9 @@ class Settings(BaseSettings):
 
     # ---------- anti-bot / browser ----------
     proxies: CSV = []                        # http://user:pass@host:port, comma separated; rotated
+    # Only these sources use PROXIES; the rest connect directly (saves bandwidth, and proxies
+    # can make sites that already work worse). "all" = every source.
+    proxy_sites: CSV = ["linkedin", "google", "zip_recruiter", "monster", "upwork"]
     headless: bool = False                   # False + Xvfb (Docker default) is harder to fingerprint
     browser_channel: str = "chromium"        # "chrome" = real Google Chrome (amd64 only), best stealth
     min_delay_ms: int = 1500
@@ -94,7 +97,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "job_titles", "locations", "sources", "include_keywords", "exclude_keywords",
-        "exclude_companies", "proxies", mode="before",
+        "exclude_companies", "proxies", "proxy_sites", mode="before",
     )
     @classmethod
     def _split_csv(cls, v):
@@ -109,6 +112,9 @@ class Settings(BaseSettings):
         if bad:
             raise ValueError(f"Unknown sources {bad}. Valid: {ALL_SOURCES}")
         return v
+
+    def uses_proxy(self, source: str) -> bool:
+        return bool(self.proxies) and ("all" in self.proxy_sites or source in self.proxy_sites)
 
     def credentials(self, board: str) -> tuple[str, str] | None:
         email = getattr(self, f"{board}_email", "")

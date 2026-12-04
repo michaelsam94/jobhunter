@@ -66,7 +66,10 @@ class BrowserPool:
             self._pw = await async_playwright().start()
 
     def _pick_proxy(self, board: str) -> dict | None:
-        if not self.s.proxies or (board == "apply" and not self.s.apply_use_proxy):
+        if board == "apply":
+            if not (self.s.proxies and self.s.apply_use_proxy):
+                return None
+        elif not self.s.uses_proxy(board):
             return None
         if board not in self._proxy_idx:
             self._proxy_idx[board] = random.randrange(len(self.s.proxies))
