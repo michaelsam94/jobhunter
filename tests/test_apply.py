@@ -303,3 +303,42 @@ def test_daily_quota_moves_to_next_model(monkeypatch):
     asyncio.run(go())
     assert tried == ["a", "b", "b"]
     orm._EXHAUSTED.clear()
+
+
+def test_gemini_falls_back_to_openrouter(monkeypatch):
+    import httpx
+    from app.config import Settings
+    from app.llm import openrouter as orm
+
+    async def no_sleep(*_):
+        return None
+    monkeypatch.setattr(orm.asyncio, "sleep", no_sleep)
+    orm._EXHAUSTED.clear()
+    orm.FallbackLLM._skip_primary_until = None
+    calls = []
+
+    def handler(req):
+        body = json.loads(req.content)
+        calls.append((req.url.host, body["model"]))
+        if req.url.host == "gemini.test":
+            return httpx.Response(429, text='{"error":{"message":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}}')
+        return httpx.Response(200, json={"choices": [{"message": {"content": f"openrouter:{body['model']}"}}]})
+
+    s = Settings(llm_provider="gemini", gemini_api_key="g", openrouter_api_key="o",
+                 scoring_model="gemini-3.7-flash", tailoring_model="gemini-3.8-flash",
+                 openrouter_scoring_model="google/gemini-3.7-flash",
+                 openrouter_tailoring_model="anthropic/claude-sonnet-4.5", data_dir="/tmp/x")
+    llm = orm.make_llm(s)
+    assert isinstance(llm, orm.FallbackLLM)
+    llm.primary.client = httpx.AsyncClient(base_url="https://gemini.test/v1", transport=httpx.MockTransport(handler))
+    llm.secondary.client = httpx.AsyncClient(base_url="https://or.test/v1", transport=httpx.MockTransport(handler))
+
+    async def go():
+        assert await llm.chat("gemini-3.7-flash", "s", "u") == "openrouter:google/gemini-3.7-flash"
+        assert await llm.chat("gemini-3.8-flash", "s", "u") == "openrouter:anthropic/claude-sonnet-4.5"
+    asyncio.run(go())
+    # Gemini tried once, then skipped until its quota resets
+    assert [c[0] for c in calls] == ["gemini.test", "or.test", "or.test"]
+    orm._EXHAUSTED.clear()
+    orm.FallbackLLM._skip_primary_until = None
+    assert isinstance(orm.make_llm(Settings(llm_provider="gemini", gemini_api_key="g", openrouter_api_key="", data_dir="/tmp/x")), orm.OpenRouter)

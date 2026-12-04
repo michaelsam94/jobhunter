@@ -91,9 +91,9 @@ def _is_daily_quota(r: httpx.Response) -> bool:
 class OpenRouter:
     """Async OpenAI-compatible client with retries, rate limiting and clear config errors."""
 
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, provider: str | None = None):
         self.s = settings
-        self.provider = settings.llm_provider
+        self.provider = provider or settings.llm_provider
         if self.provider == "gemini":
             key, base, name = settings.gemini_api_key, GEMINI_BASE, "Gemini"
             headers = {"Authorization": f"Bearer {key}"}
@@ -105,7 +105,7 @@ class OpenRouter:
             raise LLMConfigError(f"{name} API key is not set")
         self.name = name
         self.client = httpx.AsyncClient(base_url=base, timeout=httpx.Timeout(180.0, connect=20.0), headers=headers)
-        self.limiter = _RateLimiter(settings.llm_rpm)
+        self.limiter = _RateLimiter(settings.llm_rpm if self.provider == settings.llm_provider else 0)
         self.usage = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
 
     async def chat(self, model: str, system: str, user: str, *, temperature: float = 0.3,
@@ -122,7 +122,8 @@ class OpenRouter:
             body["reasoning_effort"] = self.s.llm_reasoning_effort
         # On overload (5xx) the next attempt uses the next fallback model, because overload is per model.
         # Each model has its own free daily quota: skip models that ran out today.
-        all_models = [model] + [m for m in self.s.llm_fallback_models if m and m != model]
+        fallbacks = self.s.llm_fallback_models if self.provider == self.s.llm_provider else []
+        all_models = [model] + [m for m in fallbacks if m and m != model]
         models = [m for m in all_models if _available(m)]
         if not models:
             resume = min(_EXHAUSTED[m] for m in all_models)
@@ -205,6 +206,67 @@ class OpenRouter:
 
     async def close(self):
         await self.client.aclose()
+
+
+class FallbackLLM:
+    """Gemini (free) first; OpenRouter (paid) when Gemini is out of quota or overloaded.
+
+    After a quota error Gemini is skipped until its models reset; after an overload it is
+    skipped for PRIMARY_COOLDOWN, then tried again.
+    """
+    PRIMARY_COOLDOWN = timedelta(minutes=15)
+
+    def __init__(self, settings: Settings):
+        self.s = settings
+        self.primary = OpenRouter(settings, "gemini")
+        self.secondary = OpenRouter(settings, "openrouter")
+        self.name = "Gemini+OpenRouter"
+
+    # shared across instances: the pipeline creates a new client for every batch
+    _skip_primary_until: datetime | None = None
+
+    @property
+    def usage(self) -> dict:
+        return {k: self.primary.usage[k] + self.secondary.usage[k] for k in self.primary.usage}
+
+    def _map(self, model: str) -> str:
+        if model == self.s.scoring_model:
+            return self.s.openrouter_scoring_model
+        return self.s.openrouter_tailoring_model
+
+    async def chat(self, model: str, system: str, user: str, **kw) -> str:
+        now = datetime.now(timezone.utc)
+        if not self._skip_primary_until or self._skip_primary_until <= now:
+            try:
+                return await self.primary.chat(model, system, user, **kw)
+            except LLMQuotaError as e:
+                FallbackLLM._skip_primary_until = min(
+                    [d for d in _EXHAUSTED.values() if d > now] or [now + self.PRIMARY_COOLDOWN])
+                log.warning("Gemini quota used up -> OpenRouter until %s UTC (%s)",
+                            f"{self._skip_primary_until:%H:%M}", str(e)[:120])
+            except LLMTransientError as e:
+                FallbackLLM._skip_primary_until = now + self.PRIMARY_COOLDOWN
+                log.warning("Gemini unavailable -> OpenRouter for %d min (%s)",
+                            self.PRIMARY_COOLDOWN.seconds // 60, e)
+        return await self.secondary.chat(self._map(model), system, user, **kw)
+
+    async def check_models(self, *models: str) -> None:
+        await self.primary.check_models(*models)
+        try:
+            await self.secondary.check_models(self.s.openrouter_scoring_model, self.s.openrouter_tailoring_model)
+        except LLMConfigError as e:
+            log.error("OpenRouter fallback misconfigured (Gemini still used): %s", e)
+
+    async def close(self):
+        await self.primary.close()
+        await self.secondary.close()
+
+
+def make_llm(settings: Settings):
+    """The client for the configured provider, with OpenRouter fallback when both keys are set."""
+    if settings.llm_provider == "gemini" and settings.openrouter_api_key and settings.gemini_api_key:
+        return FallbackLLM(settings)
+    return OpenRouter(settings)
 
 
 def parse_json(text: str) -> dict:

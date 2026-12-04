@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from .config import Settings
 from .db import BoardState, Job, JobStatus, dedupe_key, job_id, known_urls, session, utcnow
-from .llm.openrouter import LLMConfigError, LLMTransientError, OpenRouter
+from .llm.openrouter import LLMConfigError, LLMTransientError, OpenRouter, make_llm
 from .llm.tailor import score_job, tailor_cv
 from .notify import Telegram
 from .render import md_to_html, render_pdfs, text_to_html
@@ -91,7 +91,7 @@ class Pipeline:
             key = "GEMINI_API_KEY" if self.s.llm_provider == "gemini" else "OPENROUTER_API_KEY"
             stats["error"] = f"{key} is empty - jobs are not scored"
         else:
-            llm = OpenRouter(self.s)
+            llm = make_llm(self.s)
             try:
                 self._requeue_llm_errors()
                 await llm.check_models(self.s.scoring_model, self.s.tailoring_model,

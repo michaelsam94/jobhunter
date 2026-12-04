@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 
 from ..config import Settings
 from ..db import Job, JobStatus, session, utcnow
-from ..llm.openrouter import OpenRouter
+from ..llm.openrouter import make_llm
 from ..notify import Telegram
 from ..scrapers.browser import BrowserPool, wait_out_challenge
 from . import ats
@@ -146,7 +146,7 @@ class Applier:
                 if f.answer is not None:
                     f.source = "rule"
             if self.s.llm_api_key:
-                llm = OpenRouter(self.s)
+                llm = make_llm(self.s)
                 try:
                     await llm_answers(llm, self.s.answer_model or self.s.tailoring_model, fields,
                                       cv_text or self.s.cv_path.read_text(), profile, job)

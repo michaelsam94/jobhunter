@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     llm_reasoning_effort: str = ""           # e.g. "low" to make thinking models use fewer tokens
     llm_fallback_models: CSV = []            # tried in order when the main model is overloaded (503)
     openrouter_api_key: str = ""
+    # With LLM_PROVIDER=gemini and an OPENROUTER_API_KEY set, OpenRouter takes over when Gemini is
+    # out of free quota or overloaded, using these models:
+    openrouter_scoring_model: str = "google/gemini-3.7-flash"
+    openrouter_tailoring_model: str = "anthropic/claude-sonnet-4.5"
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     scoring_model: str = "google/gemini-2.5-flash"
     tailoring_model: str = "anthropic/claude-sonnet-4.5"
