@@ -6,7 +6,7 @@ Score how well the job fits the candidate from 0 to 100:
   0-49   poor fit, or violates a hard constraint
 Any violation of the candidate's HARD CONSTRAINTS (location, relocation, remote, timezone,
 citizenship/work authorization requirements the candidate cannot meet) caps the score at 30.
-Return ONLY a JSON object:
+Return ONLY a compact JSON object, "score" first, at most 4 short items (under 10 words) per list:
 {"score": int, "summary": "one sentence", "matches": ["..."], "gaps": ["..."],
  "hard_constraint_violation": "" or "what was violated"}"""
 

@@ -114,7 +114,8 @@ class Pipeline:
         with session() as s:
             for j in s.scalars(select(Job).where(Job.status == JobStatus.ERROR,
                                                  Job.error.like("score:%"))):
-                if any(k in j.error for k in ("404", "401", "402", "OpenRouter")):
+                if any(k in j.error for k in ("404", "401", "402", "OpenRouter", "Unterminated",
+                                               "Expecting", "unparseable", "JSON")):
                     j.status, j.error = JobStatus.NEW, ""
             s.commit()
 

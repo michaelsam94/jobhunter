@@ -40,6 +40,16 @@ class Tailored:
     warnings: list[str]
 
 
+def salvage_score(raw: str) -> dict:
+    m = re.search(r'"score"\s*:\s*(\d{1,3})', raw)
+    if not m:
+        raise ValueError(f"unparseable scoring reply: {raw[:200]!r}")
+    s = re.search(r'"summary"\s*:\s*"((?:[^"\\]|\\.)*)"', raw)
+    v = re.search(r'"hard_constraint_violation"\s*:\s*"((?:[^"\\]|\\.)+)"', raw)
+    return {"score": int(m.group(1)), "summary": s.group(1) if s else "(reply truncated)",
+            "matches": [], "gaps": [], "hard_constraint_violation": v.group(1) if v else ""}
+
+
 async def score_job(llm: OpenRouter, s: Settings, cv: str, job) -> Score:
     user = SCORING_USER.format(
         constraints=s.candidate_constraints or "none",
@@ -47,8 +57,12 @@ async def score_job(llm: OpenRouter, s: Settings, cv: str, job) -> Score:
         location=job.location or "?", salary=job.salary or "?",
         description=(job.description or "(no description)")[:MAX_DESC],
     )
-    raw = await llm.chat(s.scoring_model, SCORING_SYSTEM, user, temperature=0, max_tokens=600, json_mode=True)
-    d = parse_json(raw)
+    raw = await llm.chat(s.scoring_model, SCORING_SYSTEM, user, temperature=0, max_tokens=2000, json_mode=True)
+    try:
+        d = parse_json(raw)
+    except ValueError:
+        d = salvage_score(raw)  # answer cut off mid-JSON: keep the score and summary if present
+
     sc = max(0, min(100, int(d.get("score", 0))))
     violation = str(d.get("hard_constraint_violation") or "").strip()
     if violation:
