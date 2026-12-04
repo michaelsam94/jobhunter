@@ -24,6 +24,10 @@ class LLMConfigError(RuntimeError):
     """Bad key, unknown model, no credits: retrying cannot help, so the run stops scoring."""
 
 
+class LLMTransientError(RuntimeError):
+    """Provider overloaded / rate limited after all retries: try again next run, don't fail the job."""
+
+
 class LLMQuotaError(LLMConfigError):
     """Daily free quota used up: scoring pauses until the quota resets."""
 
@@ -93,17 +97,20 @@ class OpenRouter:
             body["response_format"] = {"type": "json_object"}
         if self.s.llm_reasoning_effort:
             body["reasoning_effort"] = self.s.llm_reasoning_effort
-        delay = 4.0
-        for attempt in range(6):
+        # On overload (5xx) the next attempt uses the next fallback model, because overload is per model.
+        models = [model] + [m for m in self.s.llm_fallback_models if m and m != model]
+        delay, attempts = 4.0, 4 + len(models) - 1
+        last = ""
+        for attempt in range(attempts):
+            body["model"] = models[min(attempt // 2, len(models) - 1)] if len(models) > 1 else model
             await self.limiter.wait()
             try:
                 r = await self.client.post("/chat/completions", json=body)
             except httpx.TransportError as e:
-                if attempt == 5:
-                    raise
+                last = f"network error: {e}"
                 log.warning("%s retry %d after %s", self.name, attempt + 1, e)
                 await asyncio.sleep(delay)
-                delay = min(delay * 2, 60)
+                delay = min(delay * 2, 30)
                 continue
 
             if r.status_code == 200:
@@ -116,6 +123,8 @@ class OpenRouter:
                 self.usage["prompt_tokens"] += u.get("prompt_tokens", 0) or 0
                 self.usage["completion_tokens"] += u.get("completion_tokens", 0) or 0
                 self.usage["calls"] += 1
+                if body["model"] != model:
+                    log.info("%s: answered by fallback model %s", self.name, body["model"])
                 return data["choices"][0]["message"].get("content") or ""
 
             code, detail = r.status_code, r.text[:400]
@@ -124,16 +133,15 @@ class OpenRouter:
                                     f"(midnight Pacific for Gemini): {detail}")
             if code in (400, 401, 402, 403, 404):
                 hint = {401: "check the API key", 403: "check the API key / that the API is enabled",
-                        402: "add credits", 404: f"model '{model}' does not exist - fix SCORING_MODEL / TAILORING_MODEL",
+                        402: "add credits", 404: f"model '{body['model']}' does not exist - fix SCORING_MODEL / TAILORING_MODEL / LLM_FALLBACK_MODELS",
                         }.get(code, "")
                 raise LLMConfigError(f"{self.name} {code} ({hint}): {detail}")
-            if attempt == 5:
-                raise RuntimeError(f"{self.name} {code}: {detail}")
+            last = f"{code} {'overloaded' if code == 503 else 'rate limited' if code == 429 else 'server error'}"
             wait = _retry_after(r) or delay
-            log.warning("%s %s, retry %d in %.0fs", self.name, code, attempt + 1, wait)
-            await asyncio.sleep(min(wait, 120))
-            delay = min(delay * 2, 60)
-        raise RuntimeError("unreachable")
+            log.warning("%s %s on %s, retry %d in %.0fs", self.name, code, body["model"], attempt + 1, wait)
+            await asyncio.sleep(min(wait, 60))
+            delay = min(delay * 2, 30)
+        raise LLMTransientError(f"{self.name} {last} - will retry next run")
 
     async def check_models(self, *models: str) -> None:
         """Fail fast with suggestions when a configured model id does not exist."""

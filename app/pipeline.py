@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from .config import Settings
 from .db import BoardState, Job, JobStatus, dedupe_key, job_id, known_urls, session, utcnow
-from .llm.openrouter import LLMConfigError, OpenRouter
+from .llm.openrouter import LLMConfigError, LLMTransientError, OpenRouter
 from .llm.tailor import score_job, tailor_cv
 from .notify import Telegram
 from .render import md_to_html, render_pdfs, text_to_html
@@ -115,8 +115,9 @@ class Pipeline:
         with session() as s:
             for j in s.scalars(select(Job).where(Job.status == JobStatus.ERROR,
                                                  Job.error.like("score:%"))):
-                if any(k in j.error for k in ("404", "401", "402", "OpenRouter", "Unterminated",
-                                               "Expecting", "unparseable", "JSON")):
+                if any(k in j.error for k in ("404", "401", "402", "429", "500", "502", "503", "504",
+                                               "OpenRouter", "Gemini", "Unterminated", "Expecting",
+                                               "unparseable", "JSON", "overloaded", "UNAVAILABLE")):
                     j.status, j.error = JobStatus.NEW, ""
             s.commit()
 
@@ -277,14 +278,23 @@ class Pipeline:
             jobs = list(s.scalars(select(Job).where(Job.status == JobStatus.NEW)
                                   .order_by(Job.first_seen.desc()).limit(self.s.max_scores_per_run)))
         sem = asyncio.Semaphore(4)
+        state = {"ok": 0, "transient": 0}
 
         async def one(job: Job):
             async with sem:
+                if state["transient"] >= 3:
+                    return  # provider is struggling: stop for this run, the job stays NEW
                 try:
                     sc = await score_job(llm, self.s, cv, job)
                     job.score, job.score_reason, job.status = sc.score, sc.reason_text(), JobStatus.SCORED
+                    state["ok"] += 1
                 except LLMConfigError:
                     raise  # leave the job NEW; it is scored once the config is fixed
+                except LLMTransientError as e:
+                    state["transient"] += 1
+                    if state["transient"] == 3:
+                        log.warning("AI provider unavailable (%s) - pausing scoring until the next run", e)
+                    return
                 except Exception as e:  # noqa: BLE001
                     log.warning("score failed %s: %s", job.title, e)
                     job.status, job.error = JobStatus.ERROR, f"score: {e}"[:1000]
@@ -293,7 +303,7 @@ class Pipeline:
                     s.commit()
 
         await asyncio.gather(*(one(j) for j in jobs))
-        return len(jobs)
+        return state["ok"]
 
     async def tailor(self, llm: OpenRouter, cv: str) -> int:
         with session() as s:
@@ -312,6 +322,9 @@ class Pipeline:
                     t = await tailor_cv(llm, self.s, cv, job)
                 except LLMConfigError:
                     raise
+                except LLMTransientError as e:
+                    log.warning("tailor postponed for %s: %s", job.title, e)
+                    return  # stays SCORED, tailored next run
                 except Exception as e:  # noqa: BLE001
                     log.warning("tailor failed %s: %s", job.title, e)
                     job.status, job.error = JobStatus.ERROR, f"tailor: {e}"[:1000]

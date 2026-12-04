@@ -241,3 +241,35 @@ def test_gemini_provider_quota_and_rate_limit():
             await llm.chat("gemini-3.7-flash", "s", "u")
     asyncio.run(go())
     assert seen["n"] == 3  # daily quota is not retried
+
+
+def test_overload_falls_back_then_gives_up_transiently(monkeypatch):
+    import httpx
+    from app.config import Settings
+    from app.llm import openrouter as orm
+
+    async def no_sleep(*_):
+        return None
+    monkeypatch.setattr(orm.asyncio, "sleep", no_sleep)
+    models_tried = []
+
+    def handler(req):
+        m = json.loads(req.content)["model"]
+        models_tried.append(m)
+        if m == "fb-ok":
+            return httpx.Response(200, json={"choices": [{"message": {"content": "from fallback"}}]})
+        return httpx.Response(503, text='{"error":{"status":"UNAVAILABLE","message":"The model is overloaded."}}')
+
+    def client(s):
+        llm = orm.OpenRouter(s)
+        llm.client = httpx.AsyncClient(base_url="https://x/v1", transport=httpx.MockTransport(handler))
+        return llm
+
+    async def go():
+        llm = client(Settings(llm_provider="gemini", gemini_api_key="k", llm_fallback_models="fb-ok", data_dir="/tmp/x"))
+        assert await llm.chat("main", "s", "u") == "from fallback"
+        assert models_tried[:3] == ["main", "main", "fb-ok"]
+        llm2 = client(Settings(llm_provider="gemini", gemini_api_key="k", data_dir="/tmp/x"))
+        with pytest.raises(orm.LLMTransientError):
+            await llm2.chat("main", "s", "u")
+    asyncio.run(go())

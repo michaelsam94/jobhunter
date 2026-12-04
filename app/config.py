@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     llm_rpm: int = 0                         # max requests per minute (0 = no limit); set for the free tier
     llm_reasoning_effort: str = ""           # e.g. "low" to make thinking models use fewer tokens
+    llm_fallback_models: CSV = []            # tried in order when the main model is overloaded (503)
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     scoring_model: str = "google/gemini-2.5-flash"
@@ -101,7 +102,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "job_titles", "locations", "sources", "include_keywords", "exclude_keywords",
-        "exclude_companies", "proxies", "proxy_sites", mode="before",
+        "exclude_companies", "proxies", "proxy_sites", "llm_fallback_models", mode="before",
     )
     @classmethod
     def _split_csv(cls, v):
