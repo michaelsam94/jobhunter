@@ -1,0 +1,32 @@
+# Facts used to fill application forms. Copy to cv/applicant.yaml and fill in.
+# Anything left empty is never guessed: if a REQUIRED question needs it, the application
+# stops and Telegram sends you the job with the question so you can apply by hand.
+
+first_name: Jane
+last_name: Doe
+email: jane@example.com
+phone: "+20 100 000 0000"
+location: Cairo, Egypt
+city: Cairo
+country: Egypt
+linkedin: https://www.linkedin.com/in/you
+github: https://github.com/you
+portfolio: https://you.dev
+current_company: Company
+current_title: Senior Android Engineer
+years_experience: "10"
+notice_period: ""              # e.g. "1 month"
+salary_expectation: ""         # e.g. "USD 6,000/month" - empty => salary questions go to you
+work_authorization: ""         # e.g. "Egyptian citizen; I work remotely as a contractor/through an EOR"
+requires_sponsorship: ""       # your answer to "Will you require visa sponsorship?"
+willing_to_relocate: "No"
+remote_preference: "Remote only"
+how_did_you_hear: "Job board"
+eeo_answer: "Decline to self-identify"   # gender/race/veteran/disability questions
+pronouns: ""
+
+# Exact answers for questions that keep coming up. Key = a phrase that appears in the
+# question (case-insensitive), value = your answer (for dropdowns use the option text).
+extra_answers:
+  "years of android experience": "10"
+  "are you comfortable working in": "Yes"

@@ -17,7 +17,10 @@ from sqlalchemy import func, select
 
 from .config import get_settings
 from .db import BoardState, Job, JobStatus, init_db, session
+from .apply.applier import Applier
+from .notify import Telegram
 from .pipeline import Pipeline
+from .scrapers.browser import BrowserPool
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -25,15 +28,44 @@ log = logging.getLogger("jobhunter")
 
 settings = get_settings()
 pipeline: Pipeline | None = None
+applier: Applier | None = None
 scheduler = AsyncIOScheduler(timezone="UTC")
 _bg: set[asyncio.Task] = set()
 
 
+async def on_button(action: str, job_id: str) -> str:
+    """Telegram inline-button handler."""
+    if action == "apply":
+        res = applier.enqueue(job_id)
+        if res == "queued":
+            with session() as s:
+                j = s.get(Job, job_id)
+            await pipeline.tg.set_buttons(j, "⏳ Queued…")
+            return "Applying… you'll get a message when it's done"
+        return res
+    if action == "skip":
+        with session() as s:
+            j = s.get(Job, job_id)
+            if not j:
+                return "job not found"
+            if j.status in (JobStatus.APPLIED, JobStatus.APPLYING):
+                return f"already {j.status}"
+            j.status = JobStatus.SKIPPED
+            s.commit()
+        await pipeline.tg.set_buttons(j, "❌ Skipped")
+        return "Skipped"
+    return ""
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global pipeline
+    global pipeline, applier
     init_db()
-    pipeline = Pipeline(settings)
+    pool, tg = BrowserPool(settings), Telegram(settings)
+    applier = Applier(settings, pool, tg)
+    pipeline = Pipeline(settings, applier=applier, pool=pool, tg=tg)
+    applier.start()
+    poller = asyncio.create_task(tg.poll(on_button))
     scheduler.add_job(
         pipeline.run, "interval", minutes=settings.interval_minutes, jitter=settings.jitter_seconds,
         id="crawl", max_instances=1, coalesce=True, misfire_grace_time=300,
@@ -44,6 +76,8 @@ async def lifespan(app: FastAPI):
              settings.interval_minutes, settings.sources, settings.job_titles)
     yield
     scheduler.shutdown(wait=False)
+    poller.cancel()
+    await applier.stop()
     await pipeline.close()
 
 
@@ -139,7 +173,9 @@ async def job_detail(jid: str):
     if not j:
         raise HTTPException(404)
     cv = Path(j.cv_md_path).read_text() if j.cv_md_path and Path(j.cv_md_path).exists() else ""
-    buttons = "".join(
+    buttons = (f"<form method=post action='/jobs/{j.id}/apply' style=display:inline><button>🤖 Auto-apply</button></form> "
+               if j.cv_pdf_path and j.status not in (JobStatus.APPLIED, JobStatus.APPLYING, JobStatus.APPLY_QUEUED) else "")
+    buttons += "".join(
         f"<form method=post action='/jobs/{j.id}/status/{st}' style=display:inline><button>Mark {st}</button></form> "
         for st in (JobStatus.APPLIED, JobStatus.SKIPPED))
     return _page(f"""<a href="/">← back</a><h2>{e(j.title)}</h2>
@@ -149,6 +185,8 @@ async def job_detail(jid: str):
     <h3>Why</h3><pre>{e(j.score_reason)}</pre>
     {f'<h3>Tailoring notes</h3><pre>{e(j.tailor_notes)}</pre>' if j.tailor_notes else ''}
     {f'<h3>Tailored CV (Markdown)</h3><pre>{e(cv)}</pre>' if cv else ''}
+    {f'<h3>Application</h3><pre>{e(j.apply_result)}</pre>' if j.apply_result else ''}
+    {f'<p><a href="/files/{j.id}/shot" target=_blank><img src="/files/{j.id}/shot" style="max-width:100%;border:1px solid #ddd"></a></p>' if j.apply_screenshot else ''}
     {f'<h3>Error</h3><pre>{e(j.error)}</pre>' if j.error else ''}
     <h3>Description</h3><pre>{e(j.description[:20000])}</pre>""")
 
@@ -157,7 +195,8 @@ async def job_detail(jid: str):
 async def files(jid: str, kind: str):
     with session() as s:
         j = s.get(Job, jid)
-    path = {"cv": j and j.cv_pdf_path, "cover": j and j.cover_letter_path, "md": j and j.cv_md_path}.get(kind)
+    path = {"cv": j and j.cv_pdf_path, "cover": j and j.cover_letter_path, "md": j and j.cv_md_path,
+            "shot": j and j.apply_screenshot}.get(kind)
     if not path or not Path(path).exists():
         raise HTTPException(404)
     p = Path(path).resolve()
@@ -176,6 +215,12 @@ async def set_status(jid: str, value: str):
             raise HTTPException(404)
         j.status = value
         s.commit()
+    return RedirectResponse(f"/jobs/{jid}", status_code=303)
+
+
+@app.post("/jobs/{jid}/apply", dependencies=[Depends(auth)])
+async def apply_job(jid: str):
+    applier.enqueue(jid)
     return RedirectResponse(f"/jobs/{jid}", status_code=303)
 
 

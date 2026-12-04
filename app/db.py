@@ -24,7 +24,11 @@ class JobStatus:
     SCORED = "scored"              # LLM score below threshold
     TAILORED = "tailored"          # CV generated
     NOTIFIED = "notified"          # sent to Telegram
-    APPLIED = "applied"            # you marked it applied in the dashboard
+    APPLY_QUEUED = "apply_queued"  # you tapped Apply (or auto-apply threshold met)
+    APPLYING = "applying"
+    APPLIED = "applied"            # submitted by the service, or marked applied by you
+    NEEDS_MANUAL = "needs_manual"  # unsupported site, unanswerable question, captcha...
+    APPLY_FAILED = "apply_failed"
     SKIPPED = "skipped"            # you dismissed it
     ERROR = "error"
 
@@ -56,6 +60,12 @@ class Job(Base):
     tailor_notes: Mapped[str] = mapped_column(Text, default="")
     error: Mapped[str] = mapped_column(Text, default="")
 
+    # auto-apply
+    tg_message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    apply_result: Mapped[str] = mapped_column(Text, default="")
+    apply_screenshot: Mapped[str] = mapped_column(Text, default="")
+
 
 class BoardState(Base):
     """Per-board health: used for cooldown after blocks and for alert throttling."""
@@ -78,12 +88,26 @@ def init_db():
     if _engine is None:
         _engine = create_engine(get_settings().db_url, connect_args={"check_same_thread": False})
         Base.metadata.create_all(_engine)
+        _add_missing_columns(_engine)
         SessionLocal = sessionmaker(_engine, expire_on_commit=False)
     return SessionLocal
 
 
 def session():
     return init_db()()
+
+
+def _add_missing_columns(engine):
+    """create_all() never alters existing tables: add columns introduced by newer versions."""
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            have = {r[1] for r in conn.exec_driver_sql(f"PRAGMA table_info({table.name})")}
+            for col in table.columns:
+                if col.name not in have:
+                    ddl = col.type.compile(engine.dialect)
+                    default = col.default.arg if col.default is not None and not callable(col.default.arg) else None
+                    extra = f" DEFAULT '{default}'" if isinstance(default, str) else ""
+                    conn.exec_driver_sql(f"ALTER TABLE {table.name} ADD COLUMN {col.name} {ddl}{extra}")
 
 
 _norm = re.compile(r"[^a-z0-9]+")

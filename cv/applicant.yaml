@@ -1,0 +1,32 @@
+# Facts used to fill application forms (from your CV). Anything left empty is never guessed:
+# if a REQUIRED question needs it, the application stops and Telegram sends you the job to apply by hand.
+# Fill the empty ones you're comfortable automating.
+
+first_name: Michael
+last_name: Samuel Naeem
+email: michaelsam00@yahoo.com
+phone: "+20 109 800 2198"
+location: Cairo, Egypt
+city: Cairo
+country: Egypt
+linkedin: https://www.linkedin.com/in/michaelsam00
+github: https://github.com/michaelsam94
+portfolio: https://michaelsam94.com
+current_company: Tadafuq
+current_title: Tech Lead - Android & Mobile Architect
+years_experience: "10"
+notice_period: ""              # e.g. "1 month"
+salary_expectation: ""         # e.g. "USD 6,000/month"
+work_authorization: ""         # e.g. "Egyptian citizen based in Cairo; I work remotely as a contractor or through an EOR"
+requires_sponsorship: ""       # your answer to "Will you now or in the future require visa sponsorship?"
+willing_to_relocate: "No"
+remote_preference: "Remote only"
+how_did_you_hear: "Job board"
+eeo_answer: "Decline to self-identify"
+pronouns: ""
+
+# Exact answers for recurring questions: phrase in the question (case-insensitive) -> answer.
+# Keep phrases specific: "jetpack compose" alone would also match "years of jetpack compose?".
+extra_answers:
+  "years of android experience": "10"
+  "years of android development experience": "10"

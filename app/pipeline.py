@@ -38,10 +38,12 @@ def _safe(s: str, n: int = 40) -> str:
 
 
 class Pipeline:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, applier=None, pool: BrowserPool | None = None,
+                 tg: Telegram | None = None):
         self.s = settings
-        self.pool = BrowserPool(settings)
-        self.tg = Telegram(settings)
+        self.pool = pool or BrowserPool(settings)
+        self.tg = tg or Telegram(settings)
+        self.applier = applier
         self.lock = asyncio.Lock()
         self.scrapers: list[Scraper] = self._build_scrapers()
         self.last_run: dict = {}
@@ -298,20 +300,29 @@ class Pipeline:
 
     # ================================================================ notify
     async def notify(self) -> int:
-        if not self.tg.enabled:
-            return 0
-        with session() as s:
-            jobs = list(s.scalars(select(Job).where(
-                Job.status == JobStatus.TAILORED, Job.score >= self.s.notify_min_score,
-            ).order_by(Job.score.desc())))
-        for job in jobs:
-            await self.tg.job(job)
-            job.status = JobStatus.NOTIFIED
+        sent = 0
+        if self.tg.enabled:
             with session() as s:
-                s.merge(job)
-                s.commit()
-            await asyncio.sleep(1.2)  # Telegram rate limit
-        return len(jobs)
+                jobs = list(s.scalars(select(Job).where(
+                    Job.status == JobStatus.TAILORED, Job.score >= self.s.notify_min_score,
+                ).order_by(Job.score.desc())))
+            for job in jobs:
+                job.tg_message_id = await self.tg.job(job)
+                job.status = JobStatus.NOTIFIED
+                with session() as s:
+                    s.merge(job)
+                    s.commit()
+                sent += 1
+                await asyncio.sleep(1.2)  # Telegram rate limit
+
+        if self.applier and self.s.auto_apply_min_score <= 100:
+            with session() as s:
+                auto = list(s.scalars(select(Job.id).where(
+                    Job.status.in_([JobStatus.TAILORED, JobStatus.NOTIFIED]),
+                    Job.score >= self.s.auto_apply_min_score)))
+            for jid in auto:
+                log.info("auto-apply queued: %s -> %s", jid, self.applier.enqueue(jid))
+        return sent
 
     async def close(self):
         await self.pool.close()

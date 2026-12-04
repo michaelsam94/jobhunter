@@ -74,6 +74,15 @@ class Settings(BaseSettings):
     telegram_chat_id: str = ""
     notify_min_score: int = 70
 
+    # ---------- auto-apply ----------
+    auto_apply_enabled: bool = True          # show Apply/Skip buttons on Telegram job messages
+    auto_apply_min_score: int = 101          # >= this score applies WITHOUT asking (101 = never)
+    apply_dry_run: bool = False              # fill the form + screenshot, but do not press Submit
+    max_applies_per_day: int = 25
+    apply_use_proxy: bool = False            # ATS forms rarely block datacenter IPs
+    answer_model: str = ""                   # model for screening questions (default: tailoring_model)
+    applicant_profile: Path = Path("/data/applicant.yaml")
+
     # ---------- dashboard ----------
     dashboard_token: str = ""                # required to open the dashboard
     port: int = 8080

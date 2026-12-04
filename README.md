@@ -43,6 +43,25 @@ APScheduler (every N min, jitter, never overlaps)
 | FlexJobs | Browser | **Yes** (paid) | Non-members see limited details |
 | Upwork | Browser | Recommended | Cloudflare; freelance contracts |
 
+## Auto-apply
+
+Every Telegram job message has **✅ Apply / ❌ Skip** buttons. When you tap Apply:
+
+1. The service follows the job link to the real application form. **Greenhouse, Lever and Ashby** are
+   supported, which covers most remote tech roles at startups and scale-ups.
+2. It fills the form from `cv/applicant.yaml`, uploads the tailored CV PDF, adds the cover letter,
+   and answers screening questions with the LLM, using **only** facts from your CV and profile.
+3. It submits, waits for the confirmation page, and sends you **✅ Applied** with a screenshot.
+
+It stops and sends you **✋ Apply manually** (with the reason and the link) when:
+- the application is on LinkedIn, Indeed, Workday or another unsupported site, or
+- a required question can't be answered truthfully from your data, e.g. salary, notice period,
+  or sponsorship when those are empty in `applicant.yaml`. Add answers under `extra_answers` to automate them next time.
+
+Options (`.env`): `AUTO_APPLY_MIN_SCORE=85` applies to jobs scoring 85 or more without asking.
+`APPLY_DRY_RUN=true` fills the form and sends a screenshot without submitting, which is good for your
+first few. `MAX_APPLIES_PER_DAY=25`. The dashboard also has an **Auto-apply** button on each job.
+
 ## Anti-bot measures
 
 1. **patchright**: a Playwright fork that removes the CDP/automation leaks that Cloudflare and DataDome detect.
@@ -72,8 +91,9 @@ scp -r jobhunter/ user@vps:~/      # or git clone your repo
 cd ~/jobhunter
 cp .env.example .env && nano .env   # OpenRouter key, titles, Telegram, DASHBOARD_TOKEN (openssl rand -hex 24)
 
-# 3. your CV (Markdown, see cv/base_cv.example.md for the expected structure)
-mkdir -p data/cv && cp /path/to/your_cv.md data/cv/base_cv.md
+# 3. your CV and applicant profile live in the repo's cv/ folder (mounted read-only):
+#    cv/base_cv.md       - your CV in Markdown
+#    cv/applicant.yaml   - form-filling facts (see config/applicant.example.yaml)
 
 # 4. start
 docker compose up -d --build

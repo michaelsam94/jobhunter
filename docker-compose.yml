@@ -9,11 +9,13 @@ services:
     env_file: .env
     environment:
       DATA_DIR: /data
-      CV_PATH: /data/cv/base_cv.md
+      CV_PATH: /app/cv/base_cv.md
+      APPLICANT_PROFILE: /app/cv/applicant.yaml
       BOARDS_CONFIG: /app/config/boards.yaml
     volumes:
       - ./data:/data
       - ./config:/app/config:ro      # edit boards.yaml without rebuilding
+      - ./cv:/app/cv:ro              # your CV + applicant.yaml straight from the repo (git pull = updated)
     ports:
       - "127.0.0.1:8080:8080"        # dashboard only on localhost: use an SSH tunnel or a reverse proxy
     shm_size: "1gb"                  # Chromium crashes with Docker's default 64 MB /dev/shm
