@@ -273,3 +273,33 @@ def test_overload_falls_back_then_gives_up_transiently(monkeypatch):
         with pytest.raises(orm.LLMTransientError):
             await llm2.chat("main", "s", "u")
     asyncio.run(go())
+
+
+def test_daily_quota_moves_to_next_model(monkeypatch):
+    import httpx
+    from app.config import Settings
+    from app.llm import openrouter as orm
+
+    async def no_sleep(*_):
+        return None
+    monkeypatch.setattr(orm.asyncio, "sleep", no_sleep)
+    orm._EXHAUSTED.clear()
+    tried = []
+
+    def handler(req):
+        m = json.loads(req.content)["model"]
+        tried.append(m)
+        if m == "a":
+            return httpx.Response(429, text='{"error":{"message":"Quota exceeded for metric GenerateRequestsPerDayPerProjectPerModel-FreeTier"}}')
+        return httpx.Response(200, json={"choices": [{"message": {"content": "b answered"}}]})
+
+    s = Settings(llm_provider="gemini", gemini_api_key="k", llm_fallback_models="b", data_dir="/tmp/x")
+    llm = orm.OpenRouter(s)
+    llm.client = httpx.AsyncClient(base_url="https://x/v1", transport=httpx.MockTransport(handler))
+
+    async def go():
+        assert await llm.chat("a", "s", "u") == "b answered"
+        assert await llm.chat("a", "s", "u") == "b answered"   # 'a' skipped until reset
+    asyncio.run(go())
+    assert tried == ["a", "b", "b"]
+    orm._EXHAUSTED.clear()

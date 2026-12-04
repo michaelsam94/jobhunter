@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import time
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
@@ -60,6 +61,28 @@ def _retry_after(r: httpx.Response) -> float | None:
     return float(m.group(1)) if m else None
 
 
+# model -> UTC time its daily quota resets; shared by all client instances in this process
+_EXHAUSTED: dict[str, datetime] = {}
+
+
+def _next_pacific_midnight() -> datetime:
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("America/Los_Angeles")
+    except Exception:  # noqa: BLE001 - no tz database in the image
+        tz = timezone(timedelta(hours=-8))
+    now = datetime.now(tz)
+    return (now + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0).astimezone(timezone.utc)
+
+
+def _available(model: str) -> bool:
+    until = _EXHAUSTED.get(model)
+    if until and until > datetime.now(timezone.utc):
+        return False
+    _EXHAUSTED.pop(model, None)
+    return True
+
+
 def _is_daily_quota(r: httpx.Response) -> bool:
     t = r.text
     return r.status_code == 429 and bool(re.search(r"PerDay|per day|daily", t, re.I))
@@ -98,11 +121,20 @@ class OpenRouter:
         if self.s.llm_reasoning_effort:
             body["reasoning_effort"] = self.s.llm_reasoning_effort
         # On overload (5xx) the next attempt uses the next fallback model, because overload is per model.
-        models = [model] + [m for m in self.s.llm_fallback_models if m and m != model]
+        # Each model has its own free daily quota: skip models that ran out today.
+        all_models = [model] + [m for m in self.s.llm_fallback_models if m and m != model]
+        models = [m for m in all_models if _available(m)]
+        if not models:
+            resume = min(_EXHAUSTED[m] for m in all_models)
+            raise LLMQuotaError(f"{self.name} daily quota used up on all models ({', '.join(all_models)}) "
+                                f"- scoring resumes after {resume:%H:%M} UTC")
         delay, attempts = 4.0, 4 + len(models) - 1
         last = ""
+        idx = 0
         for attempt in range(attempts):
-            body["model"] = models[min(attempt // 2, len(models) - 1)] if len(models) > 1 else model
+            if len(models) > 1:
+                idx = max(idx, min(attempt // 2, len(models) - 1))
+            body["model"] = models[idx]
             await self.limiter.wait()
             try:
                 r = await self.client.post("/chat/completions", json=body)
@@ -129,8 +161,14 @@ class OpenRouter:
 
             code, detail = r.status_code, r.text[:400]
             if _is_daily_quota(r):
-                raise LLMQuotaError(f"{self.name} daily quota used up - scoring resumes after it resets "
-                                    f"(midnight Pacific for Gemini): {detail}")
+                _EXHAUSTED[body["model"]] = _next_pacific_midnight()
+                log.warning("%s daily quota used up for %s", self.name, body["model"])
+                if idx + 1 < len(models):
+                    idx += 1  # next model has its own quota
+                    continue
+                resume = min(_EXHAUSTED[m] for m in all_models if m in _EXHAUSTED)
+                raise LLMQuotaError(f"{self.name} daily quota used up on all models ({', '.join(all_models)}) "
+                                    f"- scoring resumes after {resume:%H:%M} UTC")
             if code in (400, 401, 402, 403, 404):
                 hint = {401: "check the API key", 403: "check the API key / that the API is enabled",
                         402: "add credits", 404: f"model '{body['model']}' does not exist - fix SCORING_MODEL / TAILORING_MODEL / LLM_FALLBACK_MODELS",
