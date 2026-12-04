@@ -1,0 +1,96 @@
+# Browser-scraped boards. Placeholders in search_url:
+#   {q} url-encoded job title   {q_slug} title slug without seniority words   {l} location   {page} 1..max_pages
+# remote_params is appended when REMOTE_ONLY=true.
+# link_pattern is a regex matched against every <a href> on the search page = job detail links.
+# Detail pages are parsed from schema.org JSON-LD first; selectors below are only the fallback.
+#
+# Selectors and URL params drift when sites redesign. If a board starts returning 0 jobs,
+# open the search URL in a normal browser, inspect a job link, and fix link_pattern here.
+# Logs show "[board] N new job links" on every run, so a drift is easy to spot.
+
+dice:
+  base_url: https://www.dice.com
+  search_url: "https://www.dice.com/jobs?q={q}&location={l}&filters.postedDate=ONE&page={page}"
+  remote_params: "&filters.workplaceTypes=Remote"
+  link_pattern: '/job-detail/[0-9a-fA-F-]{20,}'
+  max_pages: 2
+  description_selector: '[data-testid="jobDescriptionHtml"], #jobDescription'
+  login:
+    url: https://www.dice.com/dashboard/login
+    login_path_hint: login
+    steps:
+      - {action: fill, selector: 'input[type="email"], input[name="email"]', value: email}
+      - {action: click, selector: 'button[type="submit"]'}
+      - {action: wait, ms: 2500}
+      - {action: fill, selector: 'input[type="password"]', value: password}
+      - {action: click, selector: 'button[type="submit"]'}
+      - {action: wait, ms: 4000}
+
+monster:
+  base_url: https://www.monster.com
+  search_url: "https://www.monster.com/jobs/search?q={q}&where={l}&page={page}&recency=last%201%20day"
+  remote_params: "&wfh=true"
+  link_pattern: '/job-openings/[^?#"]+'
+  max_pages: 1
+  scroll_times: 6
+  description_selector: '[data-testid="svx-description-container-inner"], [class*="DescriptionContainer"]'
+  login:
+    url: https://www.monster.com/profile/login
+    login_path_hint: login
+    steps:
+      - {action: fill, selector: 'input[type="email"], input[name="email"]', value: email}
+      - {action: fill, selector: 'input[type="password"]', value: password}
+      - {action: click, selector: 'button[type="submit"]'}
+      - {action: wait, ms: 4000}
+
+wellfound:
+  base_url: https://wellfound.com
+  # Wellfound groups jobs by role slug: "Senior Android Engineer" -> /role/r/android-engineer
+  search_url: "https://wellfound.com/role/r/{q_slug}"
+  remote_params: ""            # role pages mix remote/on-site; remote filtering happens in the pipeline
+  link_pattern: '/jobs/\d+-[^?#"]+'
+  scroll_times: 8
+  description_selector: '[class*="description"], main'
+  company_selector: 'a[href^="/company/"] h2, a[href^="/company/"]'
+  login:
+    url: https://wellfound.com/login
+    login_path_hint: login
+    steps:
+      - {action: fill, selector: '#user_email, input[type="email"]', value: email}
+      - {action: fill, selector: '#user_password, input[type="password"]', value: password}
+      - {action: click, selector: 'input[type="submit"], button[type="submit"]'}
+      - {action: wait, ms: 4000}
+
+flexjobs:
+  base_url: https://www.flexjobs.com
+  search_url: "https://www.flexjobs.com/search?search={q}&location={l}&page={page}"
+  link_pattern: '/publicjobs/[^?#"]+|/HostedJob\.aspx\?id=\d+|/remote-jobs/[^/?#"]+/[^/?#"]+-\d+'
+  max_pages: 2
+  description_selector: '#job-description, [class*="job-description"]'
+  login:
+    url: https://www.flexjobs.com/login
+    login_path_hint: login
+    steps:
+      - {action: fill, selector: 'input[type="email"], input[name="username"]', value: email}
+      - {action: fill, selector: 'input[type="password"]', value: password}
+      - {action: click, selector: 'button[type="submit"], input[type="submit"]'}
+      - {action: wait, ms: 4000}
+
+upwork:
+  base_url: https://www.upwork.com
+  search_url: "https://www.upwork.com/nx/search/jobs/?q={q}&sort=recency&page={page}"
+  link_pattern: '/jobs/[^"?#]*~0[0-9a-zA-Z]+'
+  ignore_location: true        # freelance contracts are remote by definition
+  max_pages: 2
+  wait_for: 'article, [data-test="job-tile-list"]'
+  description_selector: '[data-test="Description"], [data-test="description"]'
+  login:
+    url: https://www.upwork.com/ab/account-security/login
+    login_path_hint: login
+    steps:
+      - {action: fill, selector: '#login_username', value: email}
+      - {action: click, selector: '#login_password_continue'}
+      - {action: wait, ms: 2500}
+      - {action: fill, selector: '#login_password', value: password}
+      - {action: click, selector: '#login_control_continue'}
+      - {action: wait, ms: 5000}

@@ -1,0 +1,23 @@
+services:
+  jobhunter:
+    build:
+      context: .
+      args:
+        INSTALL_CHROME: "false"   # "true" on amd64 for real Google Chrome (set BROWSER_CHANNEL=chrome)
+    container_name: jobhunter
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+      CV_PATH: /data/cv/base_cv.md
+      BOARDS_CONFIG: /app/config/boards.yaml
+    volumes:
+      - ./data:/data
+      - ./config:/app/config:ro      # edit boards.yaml without rebuilding
+    ports:
+      - "127.0.0.1:8080:8080"        # dashboard only on localhost: use an SSH tunnel or a reverse proxy
+    shm_size: "1gb"                  # Chromium crashes with Docker's default 64 MB /dev/shm
+    mem_limit: 3g
+    logging:
+      driver: json-file
+      options: {max-size: "20m", max-file: "5"}

@@ -1,0 +1,131 @@
+"""All runtime configuration comes from environment variables (.env on the VPS)."""
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Annotated
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+CSV = Annotated[list[str], NoDecode]
+
+ALL_SOURCES = [
+    "linkedin", "indeed", "glassdoor", "google", "zip_recruiter",   # via JobSpy (HTTP)
+    "wellfound", "flexjobs", "monster", "upwork", "dice",           # via stealth browser
+]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # ---------- what to search ----------
+    job_titles: CSV = ["Senior Android Engineer"]
+    locations: CSV = ["Remote"]
+    remote_only: bool = True
+    sources: CSV = ALL_SOURCES
+    hours_old: int = 24                      # only jobs posted in the last N hours
+    results_per_query: int = 25              # per source x title x location
+    country_indeed: str = "usa"
+    include_keywords: CSV = []               # at least one must appear (title+description), empty = no check
+    exclude_keywords: CSV = []               # any hit in the title => drop
+    exclude_companies: CSV = []
+
+    # ---------- schedule ----------
+    interval_minutes: int = 30
+    run_on_start: bool = True
+    jitter_seconds: int = 120                # random delay added to each run
+
+    # ---------- LLM (OpenRouter) ----------
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    scoring_model: str = "google/gemini-2.5-flash"
+    tailoring_model: str = "anthropic/claude-sonnet-4.5"
+    min_score_to_tailor: int = 70
+    max_scores_per_run: int = 60             # cost guard
+    max_tailors_per_run: int = 8             # cost guard
+    candidate_constraints: str = ""          # e.g. "Remote only. Based in Cairo (UTC+2). Cannot relocate."
+    cover_letter: bool = True
+
+    # ---------- anti-bot / browser ----------
+    proxies: CSV = []                        # http://user:pass@host:port, comma separated; rotated
+    headless: bool = False                   # False + Xvfb (Docker default) is harder to fingerprint
+    browser_channel: str = "chromium"        # "chrome" = real Google Chrome (amd64 only), best stealth
+    min_delay_ms: int = 1500
+    max_delay_ms: int = 4500
+    detail_pages_per_query: int = 15         # max job detail pages opened per board query
+    block_cooldown_minutes: int = 120        # pause a board after it serves a CAPTCHA / block
+    challenge_wait_seconds: int = 25         # time allowed for JS challenges (Cloudflare) to clear
+
+    # ---------- board credentials (optional; logged-in sessions see more jobs) ----------
+    wellfound_email: str = ""
+    wellfound_password: str = ""
+    flexjobs_email: str = ""
+    flexjobs_password: str = ""
+    upwork_email: str = ""
+    upwork_password: str = ""
+    dice_email: str = ""
+    dice_password: str = ""
+    monster_email: str = ""
+    monster_password: str = ""
+
+    # ---------- notifications ----------
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    notify_min_score: int = 70
+
+    # ---------- dashboard ----------
+    dashboard_token: str = ""                # required to open the dashboard
+    port: int = 8080
+
+    # ---------- paths ----------
+    data_dir: Path = Path("/data")
+    cv_path: Path = Path("/data/cv/base_cv.md")
+    boards_config: Path = Path("config/boards.yaml")
+
+    @field_validator(
+        "job_titles", "locations", "sources", "include_keywords", "exclude_keywords",
+        "exclude_companies", "proxies", mode="before",
+    )
+    @classmethod
+    def _split_csv(cls, v):
+        if isinstance(v, str):
+            return [x.strip() for x in v.split(",") if x.strip()]
+        return v
+
+    @field_validator("sources")
+    @classmethod
+    def _known_sources(cls, v):
+        bad = [s for s in v if s not in ALL_SOURCES]
+        if bad:
+            raise ValueError(f"Unknown sources {bad}. Valid: {ALL_SOURCES}")
+        return v
+
+    def credentials(self, board: str) -> tuple[str, str] | None:
+        email = getattr(self, f"{board}_email", "")
+        password = getattr(self, f"{board}_password", "")
+        return (email, password) if email and password else None
+
+    @property
+    def db_url(self) -> str:
+        return f"sqlite:///{self.data_dir / 'jobhunter.db'}"
+
+    @property
+    def output_dir(self) -> Path:
+        return self.data_dir / "output"
+
+    @property
+    def browser_dir(self) -> Path:
+        return self.data_dir / "browser"
+
+    @property
+    def sessions_dir(self) -> Path:
+        return self.data_dir / "sessions"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    s = Settings()
+    for d in (s.data_dir, s.output_dir, s.browser_dir, s.sessions_dir, s.cv_path.parent):
+        d.mkdir(parents=True, exist_ok=True)
+    return s
