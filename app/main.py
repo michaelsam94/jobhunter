@@ -132,7 +132,7 @@ async def index(request: Request, status: str = "", min_score: int = 0, source: 
             q = q.where(Job.source == source)
         jobs = list(s.scalars(q))
         counts = dict(s.execute(select(Job.status, func.count()).group_by(Job.status)).all())
-        boards = list(s.scalars(select(BoardState)))
+        boards = list(s.scalars(select(BoardState).where(~BoardState.board.startswith("_"))))
 
     lr = pipeline.last_run if pipeline else {}
     nav = " ".join(f'<a href="/?status={k}">{k} ({v})</a>' for k, v in sorted(counts.items()))

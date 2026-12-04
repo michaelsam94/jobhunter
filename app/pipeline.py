@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import random
 import re
@@ -12,7 +13,7 @@ from sqlalchemy import select
 
 from .config import Settings
 from .db import BoardState, Job, JobStatus, dedupe_key, job_id, known_urls, session, utcnow
-from .llm.openrouter import OpenRouter
+from .llm.openrouter import LLMConfigError, OpenRouter
 from .llm.tailor import score_job, tailor_cv
 from .notify import Telegram
 from .render import md_to_html, render_pdfs, text_to_html
@@ -75,8 +76,15 @@ class Pipeline:
                 if cv and self.s.openrouter_api_key:
                     llm = OpenRouter(self.s)
                     try:
+                        self._requeue_llm_errors()
+                        await llm.check_models(self.s.scoring_model, self.s.tailoring_model,
+                                               self.s.answer_model or self.s.tailoring_model)
                         stats["scored"] = await self.evaluate(llm, cv)
                         stats["tailored"] = await self.tailor(llm, cv)
+                    except LLMConfigError as e:
+                        stats["error"] = f"LLM config: {e}"
+                        log.error("LLM configuration problem, scoring paused: %s", e)
+                        await self._alert("llm", f"🛑 <b>OpenRouter problem - jobs are not being scored</b>\n{html.escape(str(e))[:1500]}")
                     finally:
                         stats["llm_usage"] = llm.usage
                         await llm.close()
@@ -87,6 +95,25 @@ class Pipeline:
             stats["seconds"] = round((utcnow() - started).total_seconds())
             self.last_run = stats
             log.info("run finished: %s", {k: v for k, v in stats.items() if k != "boards"})
+
+    def _requeue_llm_errors(self):
+        """Jobs that failed because of a bad model/key (older versions marked them ERROR) get retried."""
+        with session() as s:
+            for j in s.scalars(select(Job).where(Job.status == JobStatus.ERROR,
+                                                 Job.error.like("score:%"))):
+                if any(k in j.error for k in ("404", "401", "402", "OpenRouter")):
+                    j.status, j.error = JobStatus.NEW, ""
+            s.commit()
+
+    async def _alert(self, key: str, msg: str):
+        """Telegram alert, at most once per ALERT_EVERY per key."""
+        with session() as s:
+            st = self._board_state(s, f"_alert_{key}")
+            if st.last_alert and _aware(st.last_alert) > utcnow() - ALERT_EVERY:
+                return
+            st.last_alert = utcnow()
+            s.commit()
+        await self.tg.text(msg)
 
     def _load_cv(self) -> str:
         p = self.s.cv_path
@@ -141,7 +168,10 @@ class Pipeline:
                 return result
             except Exception as e:  # noqa: BLE001
                 result["errors"] += 1
-                log.warning("[%s] '%s' @ %s failed: %s", name, term, loc, e)
+                first = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
+                log.warning("[%s] '%s' @ %s failed: %s", name, term, loc, first)
+                if isinstance(scraper, BoardScraper) and ("Timeout" in first or "ERR_" in first):
+                    await self.pool.rotate(name)  # dead proxy / hung browser: fresh context next query
                 with session() as s:
                     self._board_state(s, name).last_error = f"{utcnow():%F %T} {e}"[:1000]
                     s.commit()
@@ -237,6 +267,8 @@ class Pipeline:
                 try:
                     sc = await score_job(llm, self.s, cv, job)
                     job.score, job.score_reason, job.status = sc.score, sc.reason_text(), JobStatus.SCORED
+                except LLMConfigError:
+                    raise  # leave the job NEW; it is scored once the config is fixed
                 except Exception as e:  # noqa: BLE001
                     log.warning("score failed %s: %s", job.title, e)
                     job.status, job.error = JobStatus.ERROR, f"score: {e}"[:1000]
@@ -262,6 +294,8 @@ class Pipeline:
             async with sem:
                 try:
                     t = await tailor_cv(llm, self.s, cv, job)
+                except LLMConfigError:
+                    raise
                 except Exception as e:  # noqa: BLE001
                     log.warning("tailor failed %s: %s", job.title, e)
                     job.status, job.error = JobStatus.ERROR, f"tailor: {e}"[:1000]

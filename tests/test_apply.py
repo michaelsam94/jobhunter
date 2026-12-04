@@ -180,3 +180,30 @@ def test_ats_detection():
     assert form_url("ashby", ash).endswith("/application")
     assert detect("https://www.linkedin.com/jobs/view/123") is None
     assert board_name("https://www.linkedin.com/jobs/view/123") == "LinkedIn"
+
+
+def test_openrouter_bad_model_fails_fast():
+    import httpx
+    from app.config import Settings
+    from app.llm.openrouter import LLMConfigError, OpenRouter
+
+    calls = []
+
+    def handler(req):
+        calls.append(req.url.path)
+        if req.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "google/gemini-3.8-flash"},
+                                                      {"id": "anthropic/claude-sonnet-5"}]})
+        return httpx.Response(404, json={"error": {"message": "No endpoints found"}})
+
+    llm = OpenRouter(Settings(openrouter_api_key="k", data_dir="/tmp/x"))
+    llm.client = httpx.AsyncClient(base_url="https://openrouter.ai/api/v1", transport=httpx.MockTransport(handler))
+
+    async def go():
+        with pytest.raises(LLMConfigError) as e1:
+            await llm.check_models("google/gemini-2.5-flash", "anthropic/claude-sonnet-5")
+        assert "gemini-3.8-flash" in str(e1.value)
+        with pytest.raises(LLMConfigError):
+            await llm.chat("google/gemini-2.5-flash", "s", "u")
+    asyncio.run(go())
+    assert calls.count("/api/v1/chat/completions") == 1  # no retries on 404

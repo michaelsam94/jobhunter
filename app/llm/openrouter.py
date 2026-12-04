@@ -12,6 +12,10 @@ from ..config import Settings
 log = logging.getLogger(__name__)
 
 
+class LLMConfigError(RuntimeError):
+    """Bad key, unknown model, no credits: retrying cannot help, so the run stops scoring."""
+
+
 class OpenRouter:
     """Minimal async OpenRouter (OpenAI-compatible) client with retries."""
 
@@ -56,14 +60,37 @@ class OpenRouter:
                 self.usage["calls"] += 1
                 return data["choices"][0]["message"]["content"] or ""
             except (httpx.HTTPStatusError, httpx.TransportError) as e:
-                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (400, 401, 402, 403):
-                    raise RuntimeError(f"OpenRouter {e.response.status_code}: {e.response.text[:300]}") from e
+                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (400, 401, 402, 403, 404):
+                    code, detail = e.response.status_code, e.response.text[:300]
+                    hint = {401: "check OPENROUTER_API_KEY", 402: "add credits on openrouter.ai",
+                            404: f"model '{model}' does not exist on OpenRouter - fix SCORING_MODEL / TAILORING_MODEL"
+                            }.get(code, "")
+                    raise LLMConfigError(f"OpenRouter {code} ({hint}): {detail}") from e
                 if attempt == 4:
                     raise
                 log.warning("OpenRouter retry %d after %s", attempt + 1, e)
                 await asyncio.sleep(delay)
                 delay *= 2
         raise RuntimeError("unreachable")
+
+    async def check_models(self, *models: str) -> None:
+        """Fail fast with suggestions when a configured model id is not on OpenRouter."""
+        try:
+            r = await self.client.get("/models")
+        except httpx.HTTPError:
+            return  # can't verify right now; the real call will report problems
+        if r.status_code != 200:
+            return  # can't verify; the real call will report problems
+        ids = {m["id"] for m in r.json().get("data", [])}
+        missing = [m for m in dict.fromkeys(models) if m and m not in ids]
+        if missing:
+            import difflib
+            tips = []
+            for m in missing:
+                family = m.split("/")[0]
+                near = difflib.get_close_matches(m, sorted(i for i in ids if i.startswith(family)), n=4, cutoff=0.3)
+                tips.append(f"'{m}' not found" + (f" - similar: {', '.join(near)}" if near else ""))
+            raise LLMConfigError("; ".join(tips))
 
     async def close(self):
         await self.client.aclose()
