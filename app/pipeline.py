@@ -71,34 +71,43 @@ class Pipeline:
             stats = {"started": started.isoformat(), "new": 0, "scored": 0, "tailored": 0,
                      "notified": 0, "boards": {}}
             try:
+                # 1) jobs already waiting are scored/tailored/notified first, so a slow crawl or a
+                #    restart never delays them; 2) crawl; 3) process what the crawl found.
+                await self._process(stats)
                 await self.crawl(stats)
-                cv = self._load_cv()
-                if not cv:
-                    stats["error"] = f"CV not found at {self.s.cv_path} - jobs are not scored"
-                elif not self.s.openrouter_api_key:
-                    stats["error"] = "OPENROUTER_API_KEY is empty - jobs are not scored"
-                if cv and self.s.openrouter_api_key:
-                    llm = OpenRouter(self.s)
-                    try:
-                        self._requeue_llm_errors()
-                        await llm.check_models(self.s.scoring_model, self.s.tailoring_model,
-                                               self.s.answer_model or self.s.tailoring_model)
-                        stats["scored"] = await self.evaluate(llm, cv)
-                        stats["tailored"] = await self.tailor(llm, cv)
-                    except LLMConfigError as e:
-                        stats["error"] = f"LLM config: {e}"
-                        log.error("LLM configuration problem, scoring paused: %s", e)
-                        await self._alert("llm", f"🛑 <b>OpenRouter problem - jobs are not being scored</b>\n{html.escape(str(e))[:1500]}")
-                    finally:
-                        stats["llm_usage"] = llm.usage
-                        await llm.close()
-                stats["notified"] = await self.notify()
+                await self._process(stats)
             except Exception as e:  # noqa: BLE001
                 log.exception("run failed")
                 stats["error"] = str(e)
             stats["seconds"] = round((utcnow() - started).total_seconds())
             self.last_run = stats
             log.info("run finished: %s", {k: v for k, v in stats.items() if k != "boards"})
+
+    async def _process(self, stats: dict):
+        cv = self._load_cv()
+        if not cv:
+            stats["error"] = f"CV not found at {self.s.cv_path} - jobs are not scored"
+        elif not self.s.openrouter_api_key:
+            stats["error"] = "OPENROUTER_API_KEY is empty - jobs are not scored"
+        else:
+            llm = OpenRouter(self.s)
+            try:
+                self._requeue_llm_errors()
+                await llm.check_models(self.s.scoring_model, self.s.tailoring_model,
+                                       self.s.answer_model or self.s.tailoring_model)
+                stats["scored"] = stats.get("scored", 0) + await self.evaluate(llm, cv)
+                stats["tailored"] = stats.get("tailored", 0) + await self.tailor(llm, cv)
+                stats.pop("error", None)
+            except LLMConfigError as e:
+                stats["error"] = f"LLM config: {e}"
+                log.error("LLM configuration problem, scoring paused: %s", e)
+                await self._alert("llm", f"🛑 <b>OpenRouter problem - jobs are not being scored</b>\n{html.escape(str(e))[:1500]}")
+            finally:
+                u = stats.setdefault("llm_usage", {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0})
+                for k in u:
+                    u[k] += llm.usage.get(k, 0)
+                await llm.close()
+        stats["notified"] = stats.get("notified", 0) + await self.notify()
 
     def _requeue_llm_errors(self):
         """Jobs that failed because of a bad model/key (older versions marked them ERROR) get retried."""
