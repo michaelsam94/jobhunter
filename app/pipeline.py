@@ -73,6 +73,10 @@ class Pipeline:
             try:
                 await self.crawl(stats)
                 cv = self._load_cv()
+                if not cv:
+                    stats["error"] = f"CV not found at {self.s.cv_path} - jobs are not scored"
+                elif not self.s.openrouter_api_key:
+                    stats["error"] = "OPENROUTER_API_KEY is empty - jobs are not scored"
                 if cv and self.s.openrouter_api_key:
                     llm = OpenRouter(self.s)
                     try:
@@ -119,6 +123,7 @@ class Pipeline:
         p = self.s.cv_path
         if not p.exists() or not p.read_text().strip():
             log.error("CV not found at %s - scoring and tailoring skipped", p)
+            self._cv_missing = str(p)
             return ""
         return p.read_text()
 

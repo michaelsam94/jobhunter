@@ -132,7 +132,7 @@ async def index(request: Request, status: str = "", min_score: int = 0, source: 
             q = q.where(Job.source == source)
         jobs = list(s.scalars(q))
         counts = dict(s.execute(select(Job.status, func.count()).group_by(Job.status)).all())
-        boards = list(s.scalars(select(BoardState).where(~BoardState.board.startswith("_"))))
+        boards = list(s.scalars(select(BoardState).where(~BoardState.board.startswith("_", autoescape=True))))
 
     lr = pipeline.last_run if pipeline else {}
     nav = " ".join(f'<a href="/?status={k}">{k} ({v})</a>' for k, v in sorted(counts.items()))
@@ -157,6 +157,8 @@ async def index(request: Request, status: str = "", min_score: int = 0, source: 
     body = f"""<h2>JobHunter</h2>
     <div class=card>Last run: {e(str(lr.get('started', 'never')))} · new {lr.get('new', 0)} · scored {lr.get('scored', 0)}
      · tailored {lr.get('tailored', 0)} · {lr.get('seconds', 0)}s
+     {f"<div style='color:#cf222e;margin-top:6px'><b>⚠ {e(str(lr['error']))}</b></div>" if lr.get('error') else ''}
+     {"<div style='color:#cf222e;margin-top:6px'><b>⚠ Telegram not configured (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID)</b></div>" if not pipeline.tg.enabled else ''}
      <form method=post action=/run style="display:inline;margin-left:12px"><button>Run now</button></form></div>
     <nav class=card><a href="/">all</a>{nav} · <a href="/?min_score=70">score ≥ 70</a></nav>
     <table><tr><th>Score</th><th>Job</th><th>Source</th><th>Status</th><th>Files</th><th></th><th>Seen</th></tr>
