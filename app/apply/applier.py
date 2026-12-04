@@ -145,7 +145,7 @@ class Applier:
                 f.answer = rule_answer(f, profile, files, cover_text)
                 if f.answer is not None:
                     f.source = "rule"
-            if self.s.openrouter_api_key:
+            if self.s.llm_api_key:
                 llm = OpenRouter(self.s)
                 try:
                     await llm_answers(llm, self.s.answer_model or self.s.tailoring_model, fields,

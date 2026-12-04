@@ -1,9 +1,15 @@
+"""OpenAI-compatible chat client for OpenRouter (paid) or Google Gemini API (free tier).
+
+LLM_PROVIDER=openrouter -> https://openrouter.ai/api/v1             key: OPENROUTER_API_KEY
+LLM_PROVIDER=gemini     -> https://generativelanguage.googleapis.com/v1beta/openai   key: GEMINI_API_KEY
+"""
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
 import re
+import time
 
 import httpx
 
@@ -11,27 +17,68 @@ from ..config import Settings
 
 log = logging.getLogger(__name__)
 
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+
 
 class LLMConfigError(RuntimeError):
     """Bad key, unknown model, no credits: retrying cannot help, so the run stops scoring."""
 
 
+class LLMQuotaError(LLMConfigError):
+    """Daily free quota used up: scoring pauses until the quota resets."""
+
+
+class _RateLimiter:
+    """Spaces requests to stay under the provider's requests-per-minute limit."""
+
+    def __init__(self, rpm: int):
+        self.interval = 60.0 / rpm if rpm > 0 else 0.0
+        self._lock = asyncio.Lock()
+        self._next = 0.0
+
+    async def wait(self):
+        if not self.interval:
+            return
+        async with self._lock:
+            now = time.monotonic()
+            if self._next > now:
+                await asyncio.sleep(self._next - now)
+            self._next = max(now, self._next) + self.interval
+
+
+def _retry_after(r: httpx.Response) -> float | None:
+    if ra := r.headers.get("retry-after"):
+        try:
+            return float(ra)
+        except ValueError:
+            pass
+    m = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', r.text)  # Gemini error body
+    return float(m.group(1)) if m else None
+
+
+def _is_daily_quota(r: httpx.Response) -> bool:
+    t = r.text
+    return r.status_code == 429 and bool(re.search(r"PerDay|per day|daily", t, re.I))
+
+
 class OpenRouter:
-    """Minimal async OpenRouter (OpenAI-compatible) client with retries."""
+    """Async OpenAI-compatible client with retries, rate limiting and clear config errors."""
 
     def __init__(self, settings: Settings):
-        if not settings.openrouter_api_key:
-            raise RuntimeError("OPENROUTER_API_KEY is not set")
         self.s = settings
-        self.client = httpx.AsyncClient(
-            base_url=settings.openrouter_base_url,
-            timeout=httpx.Timeout(180.0, connect=20.0),
-            headers={
-                "Authorization": f"Bearer {settings.openrouter_api_key}",
-                "HTTP-Referer": "https://github.com/jobhunter",
-                "X-Title": "JobHunter",
-            },
-        )
+        self.provider = settings.llm_provider
+        if self.provider == "gemini":
+            key, base, name = settings.gemini_api_key, GEMINI_BASE, "Gemini"
+            headers = {"Authorization": f"Bearer {key}"}
+        else:
+            key, base, name = settings.openrouter_api_key, settings.openrouter_base_url, "OpenRouter"
+            headers = {"Authorization": f"Bearer {key}", "HTTP-Referer": "https://github.com/jobhunter",
+                       "X-Title": "JobHunter"}
+        if not key:
+            raise LLMConfigError(f"{name} API key is not set")
+        self.name = name
+        self.client = httpx.AsyncClient(base_url=base, timeout=httpx.Timeout(180.0, connect=20.0), headers=headers)
+        self.limiter = _RateLimiter(settings.llm_rpm)
         self.usage = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
 
     async def chat(self, model: str, system: str, user: str, *, temperature: float = 0.3,
@@ -44,52 +91,70 @@ class OpenRouter:
         }
         if json_mode:
             body["response_format"] = {"type": "json_object"}
+        if self.s.llm_reasoning_effort:
+            body["reasoning_effort"] = self.s.llm_reasoning_effort
         delay = 4.0
-        for attempt in range(5):
+        for attempt in range(6):
+            await self.limiter.wait()
             try:
                 r = await self.client.post("/chat/completions", json=body)
-                if r.status_code in (429, 500, 502, 503, 504):
-                    raise httpx.HTTPStatusError("retryable", request=r.request, response=r)
-                r.raise_for_status()
+            except httpx.TransportError as e:
+                if attempt == 5:
+                    raise
+                log.warning("%s retry %d after %s", self.name, attempt + 1, e)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 60)
+                continue
+
+            if r.status_code == 200:
                 data = r.json()
+                if isinstance(data, list):  # some Gemini errors come back as a list
+                    data = data[0] if data else {}
                 if "error" in data:
                     raise RuntimeError(data["error"])
                 u = data.get("usage") or {}
-                self.usage["prompt_tokens"] += u.get("prompt_tokens", 0)
-                self.usage["completion_tokens"] += u.get("completion_tokens", 0)
+                self.usage["prompt_tokens"] += u.get("prompt_tokens", 0) or 0
+                self.usage["completion_tokens"] += u.get("completion_tokens", 0) or 0
                 self.usage["calls"] += 1
-                return data["choices"][0]["message"]["content"] or ""
-            except (httpx.HTTPStatusError, httpx.TransportError) as e:
-                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (400, 401, 402, 403, 404):
-                    code, detail = e.response.status_code, e.response.text[:300]
-                    hint = {401: "check OPENROUTER_API_KEY", 402: "add credits on openrouter.ai",
-                            404: f"model '{model}' does not exist on OpenRouter - fix SCORING_MODEL / TAILORING_MODEL"
-                            }.get(code, "")
-                    raise LLMConfigError(f"OpenRouter {code} ({hint}): {detail}") from e
-                if attempt == 4:
-                    raise
-                log.warning("OpenRouter retry %d after %s", attempt + 1, e)
-                await asyncio.sleep(delay)
-                delay *= 2
+                return data["choices"][0]["message"].get("content") or ""
+
+            code, detail = r.status_code, r.text[:400]
+            if _is_daily_quota(r):
+                raise LLMQuotaError(f"{self.name} daily quota used up - scoring resumes after it resets "
+                                    f"(midnight Pacific for Gemini): {detail}")
+            if code in (400, 401, 402, 403, 404):
+                hint = {401: "check the API key", 403: "check the API key / that the API is enabled",
+                        402: "add credits", 404: f"model '{model}' does not exist - fix SCORING_MODEL / TAILORING_MODEL",
+                        }.get(code, "")
+                raise LLMConfigError(f"{self.name} {code} ({hint}): {detail}")
+            if attempt == 5:
+                raise RuntimeError(f"{self.name} {code}: {detail}")
+            wait = _retry_after(r) or delay
+            log.warning("%s %s, retry %d in %.0fs", self.name, code, attempt + 1, wait)
+            await asyncio.sleep(min(wait, 120))
+            delay = min(delay * 2, 60)
         raise RuntimeError("unreachable")
 
     async def check_models(self, *models: str) -> None:
-        """Fail fast with suggestions when a configured model id is not on OpenRouter."""
+        """Fail fast with suggestions when a configured model id does not exist."""
         try:
             r = await self.client.get("/models")
         except httpx.HTTPError:
             return  # can't verify right now; the real call will report problems
         if r.status_code != 200:
-            return  # can't verify; the real call will report problems
-        ids = {m["id"] for m in r.json().get("data", [])}
-        missing = [m for m in dict.fromkeys(models) if m and m not in ids]
+            return
+        ids = {str(m.get("id", "")).removeprefix("models/") for m in r.json().get("data", [])}
+        if not ids:
+            return
+        missing = [m for m in dict.fromkeys(models) if m and m.removeprefix("models/") not in ids]
         if missing:
             import difflib
             tips = []
             for m in missing:
-                family = m.split("/")[0]
-                near = difflib.get_close_matches(m, sorted(i for i in ids if i.startswith(family)), n=4, cutoff=0.3)
-                tips.append(f"'{m}' not found" + (f" - similar: {', '.join(near)}" if near else ""))
+                family = m.split("/")[0] if "/" in m else m.split("-")[0]
+                pool = sorted(i for i in ids if i.startswith(family)) or sorted(ids)
+                near = difflib.get_close_matches(m, pool, n=4, cutoff=0.3)
+                tips.append(f"'{m}' not found on {self.name}" + (f" - similar: {', '.join(near)}" if near else ""))
             raise LLMConfigError("; ".join(tips))
 
     async def close(self):

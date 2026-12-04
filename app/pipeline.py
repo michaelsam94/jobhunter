@@ -87,8 +87,9 @@ class Pipeline:
         cv = self._load_cv()
         if not cv:
             stats["error"] = f"CV not found at {self.s.cv_path} - jobs are not scored"
-        elif not self.s.openrouter_api_key:
-            stats["error"] = "OPENROUTER_API_KEY is empty - jobs are not scored"
+        elif not self.s.llm_api_key:
+            key = "GEMINI_API_KEY" if self.s.llm_provider == "gemini" else "OPENROUTER_API_KEY"
+            stats["error"] = f"{key} is empty - jobs are not scored"
         else:
             llm = OpenRouter(self.s)
             try:
@@ -101,7 +102,7 @@ class Pipeline:
             except LLMConfigError as e:
                 stats["error"] = f"LLM config: {e}"
                 log.error("LLM configuration problem, scoring paused: %s", e)
-                await self._alert("llm", f"🛑 <b>OpenRouter problem - jobs are not being scored</b>\n{html.escape(str(e))[:1500]}")
+                await self._alert("llm", f"🛑 <b>AI model problem - jobs are not being scored</b>\n{html.escape(str(e))[:1500]}")
             finally:
                 u = stats.setdefault("llm_usage", {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0})
                 for k in u:

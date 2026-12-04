@@ -36,7 +36,11 @@ class Settings(BaseSettings):
     run_on_start: bool = True
     jitter_seconds: int = 120                # random delay added to each run
 
-    # ---------- LLM (OpenRouter) ----------
+    # ---------- LLM ----------
+    llm_provider: str = "openrouter"         # "openrouter" (paid) or "gemini" (Google AI Studio, free tier)
+    gemini_api_key: str = ""
+    llm_rpm: int = 0                         # max requests per minute (0 = no limit); set for the free tier
+    llm_reasoning_effort: str = ""           # e.g. "low" to make thinking models use fewer tokens
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     scoring_model: str = "google/gemini-2.5-flash"
@@ -111,6 +115,18 @@ class Settings(BaseSettings):
         bad = [s for s in v if s not in ALL_SOURCES]
         if bad:
             raise ValueError(f"Unknown sources {bad}. Valid: {ALL_SOURCES}")
+        return v
+
+    @property
+    def llm_api_key(self) -> str:
+        return self.gemini_api_key if self.llm_provider == "gemini" else self.openrouter_api_key
+
+    @field_validator("llm_provider")
+    @classmethod
+    def _provider(cls, v):
+        v = (v or "openrouter").strip().lower()
+        if v not in ("openrouter", "gemini"):
+            raise ValueError("LLM_PROVIDER must be 'openrouter' or 'gemini'")
         return v
 
     def uses_proxy(self, source: str) -> bool:

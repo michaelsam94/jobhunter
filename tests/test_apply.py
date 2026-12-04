@@ -207,3 +207,37 @@ def test_openrouter_bad_model_fails_fast():
             await llm.chat("google/gemini-2.5-flash", "s", "u")
     asyncio.run(go())
     assert calls.count("/api/v1/chat/completions") == 1  # no retries on 404
+
+
+def test_gemini_provider_quota_and_rate_limit():
+    import httpx
+    from app.config import Settings
+    from app.llm.openrouter import LLMQuotaError, OpenRouter
+
+    seen = {"n": 0}
+
+    def handler(req):
+        seen["url"] = str(req.url)
+        seen["auth"] = req.headers.get("authorization")
+        seen["body"] = json.loads(req.content)
+        seen["n"] += 1
+        if seen["n"] == 1:   # per-minute limit -> retried after retryDelay
+            return httpx.Response(429, text='{"error":{"status":"RESOURCE_EXHAUSTED","details":[{"retryDelay":"0s"}]}}')
+        if seen["n"] == 2:
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 5}})
+        return httpx.Response(429, text='{"error":{"message":"Quota exceeded for metric GenerateRequestsPerDayPerProjectPerModel-FreeTier"}}')
+
+    s = Settings(llm_provider="gemini", gemini_api_key="g-key", llm_reasoning_effort="low", data_dir="/tmp/x")
+    llm = OpenRouter(s)
+    assert str(llm.client.base_url).startswith("https://generativelanguage.googleapis.com/v1beta/openai")
+    llm.client = httpx.AsyncClient(base_url=str(llm.client.base_url), headers=dict(llm.client.headers),
+                                   transport=httpx.MockTransport(handler))
+
+    async def go():
+        assert await llm.chat("gemini-3.7-flash", "s", "u") == "ok"
+        assert seen["auth"] == "Bearer g-key" and seen["body"]["reasoning_effort"] == "low"
+        assert seen["url"].endswith("/v1beta/openai/chat/completions")
+        with pytest.raises(LLMQuotaError):
+            await llm.chat("gemini-3.7-flash", "s", "u")
+    asyncio.run(go())
+    assert seen["n"] == 3  # daily quota is not retried
